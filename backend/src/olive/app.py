@@ -23,6 +23,7 @@ from .db import DbHandle, get_db
 from .meeting_storage import MeetingStorage, first_recording
 from .ml.audio import enhance_audio_file_async
 from .schemas import LogItem, TranscribeRequest
+from .services.app_config import AppConfigService
 from .services.ingest import IngestService
 from .services.meetings import (
     delete_meeting,
@@ -36,16 +37,15 @@ from .services.meetings import (
 )
 from .services.templates import TemplateService
 from .settings import (
+    AppConfig,
     OlivePaths,
     get_effective_assemblyai_key,
     get_effective_modal_credentials,
     get_effective_muse_key,
     get_effective_speechmatics_key,
-    is_masked_secret,
     load_app_config,
     mask_app_config,
     resolve_paths,
-    save_app_config,
 )
 
 if TYPE_CHECKING:
@@ -188,6 +188,7 @@ def create_app(options: dict[str, Any] | None = None, **kwargs: Any) -> FastAPI:
         settings_path=str(Path(config_dir) / "settings.json"),
         plaud_tokens_path=plaud_tokens_path,
     )
+    app_config_service = AppConfigService(app_config_paths)
     # Canonicalize any legacy headerless raw Plaud Opus recordings on disk
     # (idempotent; wrapped files are valid Ogg Opus for every consumer).
     try:
@@ -2423,6 +2424,19 @@ def create_app(options: dict[str, Any] | None = None, **kwargs: Any) -> FastAPI:
         except Exception as exc:
             return JSONResponse({"error": str(exc)}, status_code=500)
 
+    def _apply_saved_config(previous: AppConfig, updated: AppConfig) -> None:
+        """Pushes a saved config onto the live services that cache parts of it."""
+        _apply_stored_transcription_keys(updated)
+        if start_plaud_poller:
+            _reschedule_plaud_poller(previous, updated)
+        if transcription_service is not None:
+            transcription_service.set_default_provider(updated.transcriptionProvider)
+            transcription_service.set_default_language(updated.defaultTranscriptionLanguage)
+        get_summary_service().set_default_language(updated.defaultSummaryLanguage)
+        ingest_service.set_default_transcription_provider(updated.transcriptionProvider)
+
+    app_config_service.subscribe(_apply_saved_config)
+
     def _reschedule_plaud_poller(previous: Any, updated: Any) -> None:
         """Applies auto-sync and interval changes without a restart."""
         if (
@@ -2443,38 +2457,7 @@ def create_app(options: dict[str, Any] | None = None, **kwargs: Any) -> FastAPI:
             body = await request.json()
             if not isinstance(body, dict):
                 raise ValueError("JSON object required")
-            current = load_app_config(app_config_paths)
-            merged = {**current.model_dump(), **body}
-            for secret_field in (
-                "hfToken",
-                "speechmaticsApiKey",
-                "assemblyaiApiKey",
-                "museApiKey",
-                "modalTokenSecret",
-            ):
-                if secret_field in body and is_masked_secret(body.get(secret_field)):
-                    merged[secret_field] = getattr(current, secret_field)
-            updated = save_app_config(merged, app_config_paths)
-            _apply_stored_transcription_keys(updated)
-            if start_plaud_poller:
-                _reschedule_plaud_poller(current, updated)
-            if transcription_service is not None:
-                _call_sync(
-                    transcription_service,
-                    ("set_default_provider", "setDefaultProvider"),
-                    updated.transcriptionProvider,
-                )
-                _call_sync(
-                    transcription_service,
-                    ("set_default_language", "setDefaultLanguage"),
-                    updated.defaultTranscriptionLanguage,
-                )
-            _call_sync(
-                get_summary_service(),
-                ("set_default_language", "setDefaultLanguage"),
-                updated.defaultSummaryLanguage,
-            )
-            ingest_service.set_default_transcription_provider(updated.transcriptionProvider)
+            updated = app_config_service.update(body)
             return JSONResponse({"status": "updated", "config": mask_app_config(updated)})
         except Exception as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
