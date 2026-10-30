@@ -293,6 +293,26 @@ class TranscriptionProgressUpdate(CamelModel):
     error: str | None = None
 
 
+class TranscribeRequest(CamelModel):
+    """Options for (re)transcribing one meeting. Unset fields fall back to settings."""
+
+    provider: str | None = None
+    language: str | None = None
+    force: bool | None = None
+    poll: bool | None = None
+    pollIntervalMs: int | None = None
+    maxPollWaitMs: int | None = None
+    similarityThreshold: float | None = None
+    clusteringThreshold: float | None = None
+    modelId: str | None = None
+    asrModel: str | None = None
+    additionalVocab: list[str] | None = None
+
+    def to_options(self) -> dict[str, Any]:
+        """The set fields, keyed the way the transcription pipeline reads them."""
+        return self.model_dump(exclude_none=True)
+
+
 class BulkTranscribeFilters(CamelModel):
     search: str | None = None
     tags: list[str] | None = None

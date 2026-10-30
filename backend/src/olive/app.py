@@ -8,10 +8,11 @@ import os
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
+from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 from sse_starlette.sse import EventSourceResponse
@@ -21,7 +22,7 @@ from .build_info import get_build_display
 from .db import DbHandle, get_db
 from .meeting_storage import MeetingStorage, first_recording
 from .ml.audio import enhance_audio_file_async
-from .schemas import LogItem
+from .schemas import LogItem, TranscribeRequest
 from .services.ingest import IngestService
 from .services.meetings import (
     delete_meeting,
@@ -46,6 +47,9 @@ from .settings import (
     resolve_paths,
     save_app_config,
 )
+
+if TYPE_CHECKING:
+    from .services.transcription import LocalTranscriptionDefaults, TranscriptionService
 
 
 def _numeric_query_param(value: str | None) -> int | None:
@@ -342,6 +346,18 @@ def create_app(options: dict[str, Any] | None = None, **kwargs: Any) -> FastAPI:
         cfg = _current_app_config()
         return list(getattr(cfg, "customVocabulary", None) or []) if cfg is not None else []
 
+    def _local_transcription_defaults() -> LocalTranscriptionDefaults | None:
+        from .services.transcription import LocalTranscriptionDefaults
+
+        cfg = _current_app_config()
+        if cfg is None:
+            return None
+        return LocalTranscriptionDefaults(
+            similarity_threshold=cfg.localSimilarityThreshold,
+            clustering_threshold=cfg.localClusteringThreshold,
+            model_id=cfg.localAsrModel,
+        )
+
     def get_llm_service() -> Any:
         nonlocal llm_service
         if llm_service is None:
@@ -389,7 +405,7 @@ def create_app(options: dict[str, Any] | None = None, **kwargs: Any) -> FastAPI:
             )
         return chat_service
 
-    def get_transcription_service() -> Any:
+    def get_transcription_service() -> TranscriptionService:
         nonlocal transcription_service
         if transcription_service is None:
             from .services.transcription import TranscriptionService
@@ -405,6 +421,7 @@ def create_app(options: dict[str, Any] | None = None, **kwargs: Any) -> FastAPI:
                 default_provider=default_provider,
                 default_language=load_app_config(app_config_paths).defaultTranscriptionLanguage,
                 custom_vocabulary=_custom_vocabulary_setting,
+                local_defaults=_local_transcription_defaults,
                 webhook_secret=speechmatics_webhook_secret,
                 config_dir=config_dir,
             )
@@ -1231,35 +1248,10 @@ def create_app(options: dict[str, Any] | None = None, **kwargs: Any) -> FastAPI:
                 body = parsed
         except Exception:
             pass
-
-        similarity_threshold = body.get("similarityThreshold")
-        clustering_threshold = body.get("clusteringThreshold")
-        model_id = body.get("modelId")
-
         try:
-            cfg = load_app_config(app_config_paths)
-            if similarity_threshold is None:
-                similarity_threshold = cfg.localSimilarityThreshold
-            if clustering_threshold is None:
-                clustering_threshold = cfg.localClusteringThreshold
-            if model_id is None:
-                model_id = cfg.localAsrModel
-        except Exception:
-            pass
-
-        transcribe_opts = {
-            "provider": body.get("provider"),
-            "language": body.get("language"),
-            "poll": body.get("poll"),
-            "force": body.get("force"),
-            "pollIntervalMs": body.get("pollIntervalMs"),
-            "maxPollWaitMs": body.get("maxPollWaitMs"),
-            "similarityThreshold": similarity_threshold,
-            "clusteringThreshold": clustering_threshold,
-            "modelId": model_id,
-            "asrModel": body.get("asrModel"),
-            "additionalVocab": body.get("additionalVocab"),
-        }
+            transcribe_request = TranscribeRequest.model_validate(body)
+        except ValidationError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
 
         wants_stream = (
             body.get("stream") is True
@@ -1286,17 +1278,9 @@ def create_app(options: dict[str, Any] | None = None, **kwargs: Any) -> FastAPI:
                     from .workflows import is_shutting_down
 
                     while not is_shutting_down():
-                        current = _call_sync(
-                            get_transcription_service(),
-                            ("get_transcription_progress", "getTranscriptionProgress"),
-                            meeting_id,
-                        )
-                        upd = (
-                            current.model_dump(exclude_none=True)
-                            if hasattr(current, "model_dump")
-                            else current
-                        )
-                        if isinstance(upd, dict) and upd != last:
+                        current = get_transcription_service().get_transcription_progress(meeting_id)
+                        upd = current.model_dump(exclude_none=True) if current is not None else None
+                        if upd is not None and upd != last:
                             last = upd
                             stage = str(upd.get("stage") or "")
                             evt = (
@@ -1339,14 +1323,11 @@ def create_app(options: dict[str, Any] | None = None, **kwargs: Any) -> FastAPI:
                         }
                     )
                     try:
-                        res = await _call_maybe_async(
-                            get_transcription_service(),
-                            ("transcribe_meeting", "transcribeMeeting"),
-                            meeting_id,
-                            {**transcribe_opts, "onProgress": on_progress},
+                        res = await get_transcription_service().transcribe_meeting(
+                            meeting_id, transcribe_request, on_progress=on_progress
                         )
-                        status = res.get("status") if isinstance(res, dict) else getattr(res, "status", None)
-                        err_str = res.get("error") if isinstance(res, dict) else getattr(res, "error", None)
+                        status = res.get("status")
+                        err_str = res.get("error")
                         if status == "running":
                             # Local transcription hands off to durable stage work
                             # and returns immediately; keep this stream open and
@@ -1448,25 +1429,12 @@ def create_app(options: dict[str, Any] | None = None, **kwargs: Any) -> FastAPI:
         )
         try:
             svc = get_transcription_service()
-            if wants_background and (
-                hasattr(svc, "start_transcription") or hasattr(svc, "startTranscription")
-            ):
-                started = await _call_maybe_async(
-                    svc,
-                    ("start_transcription", "startTranscription"),
-                    meeting_id,
-                    transcribe_opts,
-                )
+            if wants_background:
+                started = await svc.start_transcription(meeting_id, transcribe_request)
                 return JSONResponse(started, status_code=202)
 
-            result = await _call_maybe_async(
-                svc,
-                ("transcribe_meeting", "transcribeMeeting"),
-                meeting_id,
-                transcribe_opts,
-            )
-            status = result.get("status") if isinstance(result, dict) else getattr(result, "status", None)
-            return JSONResponse(result, status_code=502 if status == "error" else 200)
+            result = await svc.transcribe_meeting(meeting_id, transcribe_request)
+            return JSONResponse(result, status_code=502 if result.get("status") == "error" else 200)
         except Exception as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
@@ -1609,11 +1577,7 @@ def create_app(options: dict[str, Any] | None = None, **kwargs: Any) -> FastAPI:
             pass
 
         try:
-            result = await _call_maybe_async(
-                get_transcription_service(),
-                ("start_bulk_transcription", "startBulkTranscription"),
-                body,
-            )
+            result = await get_transcription_service().start_bulk_transcription(body)
             return JSONResponse(result, status_code=202)
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
@@ -2949,6 +2913,7 @@ def export_openapi_schema() -> dict[str, Any]:
         s.SummaryGenerationStatus,
         s.SpeakerReidentificationStatus,
         s.TranscriptionProgressUpdate,
+        s.TranscribeRequest,
         s.BulkTranscribeFilters,
         s.BulkTranscribeRequest,
         s.BulkTranscribeItemResult,
