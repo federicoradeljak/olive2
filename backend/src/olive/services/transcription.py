@@ -503,7 +503,7 @@ class TranscriptionService:
             if vocabulary:
                 opts["additionalVocab"] = vocabulary
         defaults = self.local_defaults() if self.local_defaults is not None else None
-        if defaults is not None and isinstance(options, TranscribeRequest):
+        if defaults is not None:
             if opts.get("similarityThreshold") is None:
                 opts["similarityThreshold"] = defaults.similarity_threshold
             if opts.get("clusteringThreshold") is None:

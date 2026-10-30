@@ -36,15 +36,18 @@ def test_transcribe_request_keeps_only_set_fields() -> None:
     assert req.to_options() == {"provider": "local", "force": True}
 
 
-async def test_typed_request_gets_settings_defaults_unless_overridden(tmp_path: Path) -> None:
+async def test_every_caller_gets_settings_defaults_unless_overridden(tmp_path: Path) -> None:
     svc, seen = _service(tmp_path)
     await svc.transcribe_meeting("m1", TranscribeRequest(force=True))
     await svc.transcribe_meeting(
         "m1", TranscribeRequest(force=True, similarityThreshold=0.3, modelId="m-req")
     )
+    # Plaud and ingest still pass option dicts; they get the same defaults.
+    await svc.transcribe_meeting("m1", {"force": True, "modelId": None})
     assert [(o["similarityThreshold"], o["clusteringThreshold"], o["modelId"]) for o in seen] == [
         (0.6, 0.7, "m-local"),
         (0.3, 0.7, "m-req"),
+        (0.6, 0.7, "m-local"),
     ]
 
 

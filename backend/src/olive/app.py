@@ -1567,17 +1567,6 @@ def create_app(options: dict[str, Any] | None = None, **kwargs: Any) -> FastAPI:
             )
 
         try:
-            cfg = load_app_config(app_config_paths)
-            if body.get("similarityThreshold") is None:
-                body["similarityThreshold"] = cfg.localSimilarityThreshold
-            if body.get("clusteringThreshold") is None:
-                body["clusteringThreshold"] = cfg.localClusteringThreshold
-            if body.get("modelId") is None and body.get("provider") == "local":
-                body["modelId"] = cfg.localAsrModel
-        except Exception:
-            pass
-
-        try:
             result = await get_transcription_service().start_bulk_transcription(body)
             return JSONResponse(result, status_code=202)
         except ValueError as exc:

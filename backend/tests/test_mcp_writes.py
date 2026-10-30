@@ -13,6 +13,7 @@ from sqlalchemy import text
 from olive.app import create_app
 from olive.db import create_db
 from olive.layout import meeting_paths
+from olive.schemas import TranscribeRequest
 
 MCP_HEADERS = {
     "Content-Type": "application/json",
@@ -373,10 +374,8 @@ class _StubTranscription:
     def __init__(self) -> None:
         self.calls: list[tuple[str, Any]] = []
 
-    async def start_transcription(
-        self, meeting_id: str, opts: dict[str, Any] | None = None
-    ) -> dict[str, Any]:
-        self.calls.append(("start", {"meetingId": meeting_id, **(opts or {})}))
+    async def start_transcription(self, meeting_id: str, request: TranscribeRequest) -> dict[str, Any]:
+        self.calls.append(("start", {"meetingId": meeting_id, **request.to_options()}))
         return {
             "status": "running",
             "jobId": f"job-{meeting_id[:8]}",

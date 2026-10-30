@@ -8,6 +8,12 @@ day its changes merged (`## [YYYY-MM-DD]`), with entries grouped under
 `Added` / `Changed` / `Fixed` — pushing a tag publishes the image and turns
 every section newer than the previous tag into the GitHub release notes.
 
+## [2026-12-09]
+
+### Fixed
+
+- **Automatic transcriptions use your local transcription settings** — Plaud recordings, iOS Shortcut uploads, bulk transcription and MCP requests now use the ASR model and the speaker similarity and clustering thresholds from Settings, like a transcription started from the meeting page. Before, they used built-in defaults. Modal transcriptions started this way now also get the Settings ASR model.
+
 ## [2026-10-30]
 
 ### Added
