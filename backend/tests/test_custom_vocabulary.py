@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from cloud_transcription_helpers import FakeTranscriber, seed_cloud_meeting
 from olive.app import create_app
 from olive.db import create_db
+from olive.schemas import TranscribeRequest
 from olive.services.transcription import TranscriptionService
 from olive.settings import (
     MAX_VOCABULARY_TERMS,
@@ -71,8 +72,10 @@ class _CapturingTranscription:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
 
-    async def transcribe_meeting(self, _meeting_id: str, opts: dict[str, Any]) -> dict[str, Any]:
-        self.calls.append(opts)
+    async def transcribe_meeting(
+        self, _meeting_id: str, request: TranscribeRequest, *, on_progress: Any = None
+    ) -> dict[str, Any]:
+        self.calls.append(request.to_options())
         return {"status": "done"}
 
 

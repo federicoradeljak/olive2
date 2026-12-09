@@ -44,6 +44,7 @@ from ..providers.speechmatics.transcriber import SpeechmaticsTranscriber
 from ..schemas import (
     EnrolledSpeaker,
     SpeakerReidentificationStatus,
+    TranscribeRequest,
     Transcript,
     TranscriptionProgressUpdate,
     TranscriptSegment,
@@ -207,6 +208,20 @@ def _parse_stored_transcript(raw: Any, duration_ms: int | float | None = None) -
     raise ValueError("unrecognized transcript shape")
 
 
+@dataclass(frozen=True)
+class LocalTranscriptionDefaults:
+    """Settings values for the engine knobs a request leaves unset."""
+
+    similarity_threshold: float | None = None
+    clustering_threshold: float | None = None
+    model_id: str | None = None
+
+
+# A typed request from a route, or the internal option dict (Plaud, ingest,
+# bulk) that also carries pipeline-only keys such as ``candidateSpeakers``.
+TranscriptionOptions = TranscribeRequest | Mapping[str, Any] | None
+
+
 @dataclass
 class _ActiveTranscriptionJob:
     abort_controller: AbortController
@@ -231,6 +246,7 @@ class TranscriptionService:
         default_provider: TranscriptionProviderName | None = None,
         default_language: str | None = None,
         custom_vocabulary: list[str] | Callable[[], list[str] | None] | None = None,
+        local_defaults: Callable[[], LocalTranscriptionDefaults | None] | None = None,
         logger: Logger | None = None,
         webhook_url: str | None = None,
         webhook_secret: str | None = None,
@@ -298,6 +314,8 @@ class TranscriptionService:
         self.custom_vocabulary: list[str] | Callable[[], list[str] | None] | None = (
             custom_vocabulary or opts.get("customVocabulary")
         )
+        # Live getter for the settings-backed engine knobs; per-request values win.
+        self.local_defaults: Callable[[], LocalTranscriptionDefaults | None] | None = local_defaults
         self.logger: Logger = logger or opts.get("logger") or default_logger
         self.webhook_url: str | None = webhook_url or opts.get("webhookUrl") or opts.get("webhook_url")
         self.webhook_secret: str | None = (
@@ -475,8 +493,8 @@ class TranscriptionService:
 
     setDefaultLanguage = set_default_language
 
-    def _with_settings_defaults(self, options: dict[str, Any] | None) -> dict[str, Any]:
-        opts = dict(options or {})
+    def _with_settings_defaults(self, options: TranscriptionOptions) -> dict[str, Any]:
+        opts = options.to_options() if isinstance(options, TranscribeRequest) else dict(options or {})
         if not opts.get("language") and self.default_language:
             opts["language"] = self.default_language
         if not (opts.get("additionalVocab") or opts.get("additional_vocab")):
@@ -484,6 +502,14 @@ class TranscriptionService:
             vocabulary = normalize_vocabulary(source() if callable(source) else source)
             if vocabulary:
                 opts["additionalVocab"] = vocabulary
+        defaults = self.local_defaults() if self.local_defaults is not None else None
+        if defaults is not None:
+            if opts.get("similarityThreshold") is None:
+                opts["similarityThreshold"] = defaults.similarity_threshold
+            if opts.get("clusteringThreshold") is None:
+                opts["clusteringThreshold"] = defaults.clustering_threshold
+            if opts.get("modelId") is None:
+                opts["modelId"] = defaults.model_id
         return opts
 
     def stop(self) -> None:
@@ -596,7 +622,7 @@ class TranscriptionService:
     async def start_transcription(
         self,
         meeting_id: str,
-        options: dict[str, Any] | None = None,
+        options: TranscriptionOptions = None,
     ) -> dict[str, Any]:
         opts = self._with_settings_defaults(options)
         with self.db.connect() as conn:
@@ -1494,9 +1520,13 @@ class TranscriptionService:
     async def transcribe_meeting(
         self,
         meeting_id: str,
-        options: dict[str, Any] | None = None,
+        options: TranscriptionOptions = None,
+        *,
+        on_progress: Callable[[TranscriptionProgressUpdate], Any] | None = None,
     ) -> dict[str, Any]:
         opts = self._with_settings_defaults(options)
+        if on_progress is not None:
+            opts["onProgress"] = on_progress
         provider = cast(
             TranscriptionProviderName,
             normalize_transcription_provider(

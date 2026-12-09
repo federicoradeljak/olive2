@@ -1825,6 +1825,67 @@ export interface components {
             /** Error */
             error?: string;
         };
+        /**
+         * TranscribeRequest
+         * @description Options for (re)transcribing one meeting. Unset fields fall back to settings.
+         */
+        TranscribeRequest: {
+            /**
+             * Provider
+             * @default null
+             */
+            provider: string | null;
+            /**
+             * Language
+             * @default null
+             */
+            language: string | null;
+            /**
+             * Force
+             * @default null
+             */
+            force: boolean | null;
+            /**
+             * Poll
+             * @default null
+             */
+            poll: boolean | null;
+            /**
+             * Pollintervalms
+             * @default null
+             */
+            pollIntervalMs: number | null;
+            /**
+             * Maxpollwaitms
+             * @default null
+             */
+            maxPollWaitMs: number | null;
+            /**
+             * Similaritythreshold
+             * @default null
+             */
+            similarityThreshold: number | null;
+            /**
+             * Clusteringthreshold
+             * @default null
+             */
+            clusteringThreshold: number | null;
+            /**
+             * Modelid
+             * @default null
+             */
+            modelId: string | null;
+            /**
+             * Asrmodel
+             * @default null
+             */
+            asrModel: string | null;
+            /**
+             * Additionalvocab
+             * @default null
+             */
+            additionalVocab: string[] | null;
+        };
         /** BulkTranscribeFilters */
         BulkTranscribeFilters: {
             /**

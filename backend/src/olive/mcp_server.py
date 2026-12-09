@@ -16,6 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from .meeting_storage import MeetingStorage
+from .schemas import TranscribeRequest
 from .services.meetings import (
     delete_meeting,
     get_meeting,
@@ -1087,18 +1088,12 @@ async def _handle_transcription_mcp_tools(
             )
         if transcription_service is None:
             return _error_result("Transcription service unavailable")
-        tr_fn = getattr(transcription_service, "start_transcription", None) or getattr(
-            transcription_service, "startTranscription", None
+        tr_request = TranscribeRequest(
+            provider=tr_provider,
+            language=tr_language.strip() if isinstance(tr_language, str) and tr_language.strip() else None,
+            force=tr_force,
         )
-        if not callable(tr_fn):
-            return _error_result("Transcription service unavailable")
-        tr_opts: dict[str, Any] = {"force": tr_force}
-        if tr_provider is not None:
-            tr_opts["provider"] = tr_provider
-        if isinstance(tr_language, str) and tr_language.strip():
-            tr_opts["language"] = tr_language.strip()
-        tr_raw: Any = tr_fn(tr_mid, tr_opts)
-        tr_started = await tr_raw if hasattr(tr_raw, "__await__") else tr_raw
+        tr_started = await transcription_service.start_transcription(tr_mid, tr_request)
         if not isinstance(tr_started, dict):
             return _error_result("Transcription service returned an unexpected result")
         return _text_result({"operation": "transcribe_meeting", "meetingId": tr_mid, **tr_started})
